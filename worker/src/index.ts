@@ -1,9 +1,10 @@
 import {getRandomImage} from './api/random'
 import {getImageByPath} from './api/img'
 import {getCategories} from './api/categories'
+import type { WaitUntilCtx } from './api/cache'
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: WaitUntilCtx): Promise<Response> {
     const url = new URL(request.url)
     const path = url.pathname
 
@@ -24,7 +25,7 @@ export default {
         return getRandomImage(request, env)
       }
       if (path === '/api/pic' || path.startsWith('/api/pic')) {
-        return getImageByPath(request, env)
+        return getImageByPath(request, env, ctx)
       }
       if (path === '/api/categories' || path.startsWith('/api/categories')) {
         return getCategories(request, env)
