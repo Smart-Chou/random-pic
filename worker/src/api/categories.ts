@@ -1,5 +1,5 @@
 import type { Env } from '../index'
-import { images } from './random'
+import { images } from '../data'
 
 export async function getCategories(_request: Request, _env: Env): Promise<Response> {
   const categories = new Set<string>()

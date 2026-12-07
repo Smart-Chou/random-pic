@@ -1,112 +1,101 @@
 #!/usr/bin/env bash
 # ============================================================
-# 从 R2 拉取图片索引
+# 从 R2 拉取图片清单，生成 worker/src/data/images.json
+#
+# 这里只写「事实数据」（id/name/hash/url/category）；
+# enabled / weight / tags 属于人工调整，写在 worker/src/data/overrides.json，
+# 由 worker/src/data/index.ts 在构建时合并，重新生成清单不会覆盖。
 # ============================================================
 set -euo pipefail
 
-[[ -f .env ]] && { set -a; source .env; set +a; }
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+[[ -f "$ROOT_DIR/.env" ]] && { set -a; source "$ROOT_DIR/.env"; set +a; }
 
 R2_BUCKET="${R2_BUCKET:-blog-all}"
+PREFIXES="${R2_PREFIXES:-meitu,travel}"
 ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
-OUTPUT_FILE="data/images.json"
+OUTPUT_FILE="$ROOT_DIR/worker/src/data/images.json"
 
-[[ -z "$R2_ACCOUNT_ID" ]] && { echo "❌ R2_ACCOUNT_ID required"; exit 1; }
-[[ -z "$AWS_ACCESS_KEY_ID" ]] && { echo "❌ AWS_ACCESS_KEY_ID required"; exit 1; }
-[[ -z "$AWS_SECRET_ACCESS_KEY" ]] && { echo "❌ AWS_SECRET_ACCESS_KEY required"; exit 1; }
+[[ -z "${R2_ACCOUNT_ID:-}" ]] && { echo "❌ R2_ACCOUNT_ID required"; exit 1; }
+[[ -z "${AWS_ACCESS_KEY_ID:-}" ]] && { echo "❌ AWS_ACCESS_KEY_ID required"; exit 1; }
+[[ -z "${AWS_SECRET_ACCESS_KEY:-}" ]] && { echo "❌ AWS_SECRET_ACCESS_KEY required"; exit 1; }
 
-echo "📥 Fetching images from R2..."
+# 每次运行使用独立临时目录，避免读到上次或并行进程的残留文件
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
-# 临时文件
-MEITU_TMP="/tmp/meitu_$$.json"
-TRAVEL_TMP="/tmp/travel_$$.json"
-trap 'rm -f $MEITU_TMP $TRAVEL_TMP' EXIT
+echo "📥 Fetching objects from R2 (${R2_BUCKET})..."
 
-# 拉取数据
-aws s3api list-objects-v2 \
-  --bucket "$R2_BUCKET" \
-  --endpoint-url "$ENDPOINT" \
-  --prefix "meitu/" \
-  --output json > "$MEITU_TMP" 2>/dev/null
+IFS=',' read -ra PREFIX_LIST <<< "$PREFIXES"
+for prefix in "${PREFIX_LIST[@]}"; do
+  prefix="${prefix// /}"
+  [[ -z "$prefix" ]] && continue
+  aws s3api list-objects-v2 \
+    --bucket "$R2_BUCKET" \
+    --endpoint-url "$ENDPOINT" \
+    --prefix "${prefix%/}/" \
+    --output json > "$WORK_DIR/${prefix}.json"
+done
 
-aws s3api list-objects-v2 \
-  --bucket "$R2_BUCKET" \
-  --endpoint-url "$ENDPOINT" \
-  --prefix "travel/" \
-  --output json > "$TRAVEL_TMP" 2>/dev/null
-
-python3 << 'PYEOF'
+python3 - "$WORK_DIR" "$OUTPUT_FILE" <<'PYEOF'
 import json
+import os
 import re
-import glob
+import sys
+
+work_dir, output_file = sys.argv[1], sys.argv[2]
 
 groups = {}
 
-for tmp_file in glob.glob('/tmp/meitu_*.json') + glob.glob('/tmp/travel_*.json'):
-    with open(tmp_file) as f:
+for name in sorted(os.listdir(work_dir)):
+    with open(os.path.join(work_dir, name)) as f:
         data = json.load(f)
-        for obj in data.get('Contents', []):
-            key = obj.get('Key', '')
-            if not re.match(r'.*\.(jpg|webp|avif)$', key):
-                continue
 
-            size = int(obj.get('Size', 0))
-            ext = key.split('.')[-1]
-            parts = key.split('/')
-            prefix = parts[0]  # meitu 或 travel
-            folder = parts[1] if len(parts) > 1 else ''
+    for obj in data.get('Contents', []):
+        key = obj.get('Key', '')
+        if not re.match(r'.*\.(jpg|webp|avif)$', key):
+            continue
 
-            basename = parts[-1]
-            match = re.match(r'^(.+)-(\w{8})\.(jpg|webp|avif)$', basename)
-            if match:
-                name = match.group(1)
-            else:
-                name = re.sub(r'\.(jpg|webp|avif)$', '', basename)
+        parts = key.split('/')
+        prefix = parts[0]
+        folder = parts[1] if len(parts) > 1 else ''
+        basename = parts[-1]
 
-            # 用 R2 key 构建 group_key 和 r2_url_path
-            group_key = f"{prefix}/{folder}/{name}"
-            r2_url_path = f"{prefix}/{folder}/{name}"
-            if group_key not in groups:
-                groups[group_key] = {
-                    'name': name,
-                    'folder': folder,
-                    'prefix': prefix,
-                    'r2_url_path': r2_url_path,
-                    'formats': {}
-                }
-
-            groups[group_key]['formats'][ext] = {
-                'url': f"https://s3.marxchou.com/{key}",
-                'size': size
-            }
-
-# 排序
-sorted_keys = sorted(groups.keys())
-
-images = []
-for i, key in enumerate(sorted_keys, 1):
-    g = groups[key]
-    webp_url = g['formats'].get('webp', {}).get('url', '')
-    hash_str = ''
-    if webp_url:
-        match = re.search(r'-(\w{8})\.', webp_url)
+        match = re.match(r'^(.+)-([0-9a-zA-Z]{8})\.(jpg|webp|avif)$', basename)
         if match:
-            hash_str = match.group(1)
+            image_name, file_hash = match.group(1), match.group(2)
+        else:
+            image_name = re.sub(r'\.(jpg|webp|avif)$', '', basename)
+            file_hash = ''
 
-    images.append({
+        group_key = f"{prefix}/{folder}/{image_name}"
+        group = groups.setdefault(group_key, {
+            'name': image_name,
+            'hash': file_hash,
+            'url': f"/{group_key}-{file_hash}",
+            'category': folder,
+        })
+        # 同名同图的不同格式里任取一个 hash（文件名都是 name-hash.ext）
+        if not group['hash'] and file_hash:
+            group['hash'] = file_hash
+            group['url'] = f"/{group_key}-{file_hash}"
+
+images = [
+    {
         'id': i,
-        'name': g['name'],
-        'hash': hash_str,
-        'url': '/' + g['r2_url_path'] + '-' + hash_str,
-        'category': g['folder'],
-        'enabled': True,
-        'weight': 1,
-        'tags': []
-    })
+        'name': group['name'],
+        'hash': group['hash'],
+        'url': group['url'],
+        'category': group['category'],
+    }
+    for i, group in enumerate((groups[key] for key in sorted(groups)), 1)
+]
 
-output = images  # 直接输出数组
+with open(output_file, 'w', encoding='utf-8') as f:
+    json.dump(images, f, ensure_ascii=False, indent=2)
+    f.write('\n')
 
-with open('data/images.json', 'w', encoding='utf-8') as f:
-    json.dump(output, f, ensure_ascii=False, indent=2)
-
-print(f"✅ Generated: data/images.json ({len(images)} images)")
+print(f"✅ Generated: {output_file} ({len(images)} images)")
 PYEOF

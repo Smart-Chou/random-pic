@@ -1,18 +1,5 @@
 import type { Env } from '../index'
-import { images } from '../data/images'
-
-export { images }
-
-export interface Image {
-  id: number
-  name: string
-  hash: string
-  url: string
-  category: string
-  enabled: boolean
-  weight: number
-  tags: string[]
-}
+import { images, type Image } from '../data'
 
 function selectWeighted(items: Image[]): Image | undefined {
   if (items.length === 0) return undefined
@@ -67,7 +54,7 @@ export async function getRandomImage(request: Request, env: Env): Promise<Respon
         success: true,
         data: { id: image.id, url: `/api/pic${image.url}`, category: image.category, tags: image.tags },
       }),
-      { headers: { 'Content-Type': 'application/json' } }
+      { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
     )
   }
 
@@ -100,7 +87,9 @@ export async function getRandomImage(request: Request, env: Env): Promise<Respon
       const headers = new Headers()
       const contentType = response.headers.get('content-type')
       if (contentType) headers.set('Content-Type', contentType)
-      headers.set('Cache-Control', 'public, max-age=86400')
+      // /api/random 的 URL 恒定，每次请求都应返回新图，不能被浏览器或边缘缓存。
+      headers.set('Cache-Control', 'no-store')
+      headers.set('Vary', 'Accept')
       return new Response(response.body, { status: 200, headers })
     } catch {
       return new Response('Image not found', { status: 404 })
@@ -110,7 +99,8 @@ export async function getRandomImage(request: Request, env: Env): Promise<Respon
   const contentType = r2Object.httpMetadata?.contentType || `image/${formats[0]}`
   const headers = new Headers()
   headers.set('Content-Type', contentType)
-  headers.set('Cache-Control', 'public, max-age=86400')
+  // /api/random 的 URL 恒定，每次请求都应返回新图，不能被浏览器或边缘缓存。
+  headers.set('Cache-Control', 'no-store')
   headers.set('Vary', 'Accept')
   return new Response(r2Object.body, { status: 200, headers })
 }

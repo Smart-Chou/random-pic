@@ -1,16 +1,11 @@
 import type { Env } from '../index'
 import { withEdgeCache, type WaitUntilCtx } from './cache'
 
-interface Image {
-  id: number
-  name: string
-  hash: string
-  url: string
-  category: string
-  enabled: boolean
-  weight: number
-  tags: string[]
-}
+/**
+ * /api/pic 只能代理图片目录下的对象。
+ * R2 桶是与其他项目共用的（blog-all），不加限制会暴露桶内任意 key。
+ */
+const ALLOWED_KEY_PREFIXES = ['meitu/', 'travel/']
 
 /**
  * /api/pic/<path>：同一路径 + 同一协商格式 → 内容恒定，走边缘缓存（30d）。
@@ -50,6 +45,10 @@ async function produceImage(request: Request, env: Env): Promise<Response> {
 
   // Get base path (without extension)
   const basePath = imagePath.replace(/^\//, '').replace(/\.(jpg|webp|avif|png|jpeg)$/i, '')
+
+  if (!ALLOWED_KEY_PREFIXES.some((prefix) => basePath.startsWith(prefix))) {
+    return new Response('Not found', { status: 404 })
+  }
 
   // Format negotiation: AVIF → WebP → JPG
   const accept = request.headers.get('Accept') || ''

@@ -9,14 +9,12 @@ node_modules
 worker/.wrangler
 worker/dist
 worker/node_modules
-pnpm-lock.yaml
 dist
 build
 coverage
 logs
 *.log
+*.tsbuildinfo
 .idea
 .vscode
 images/
-data/*.json
-!data/.gitkeep
