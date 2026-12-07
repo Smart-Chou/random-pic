@@ -14,7 +14,8 @@ export async function withEdgeCache(
   ctx: WaitUntilCtx,
   cacheKeyUrl: string,
   ttlSeconds: number,
-  produce: () => Promise<Response>
+  produce: () => Promise<Response>,
+  notFoundTtlSeconds = 0
 ): Promise<Response> {
   const cache = caches.default;
   const key = new Request(cacheKeyUrl, { method: "GET" });
@@ -27,14 +28,16 @@ export async function withEdgeCache(
   }
 
   const resp = await produce();
-  if (resp.status !== 200 || !resp.body) return resp;
+  const isNotFound = resp.status === 404;
+  const cacheable = resp.status === 200 || (isNotFound && notFoundTtlSeconds > 0);
+  if (!cacheable || !resp.body) return resp;
 
   const headers = new Headers(resp.headers);
-  headers.set("Cache-Control", `public, max-age=${ttlSeconds}`);
-  const stored = new Response(resp.body, { status: 200, headers });
+  headers.set("Cache-Control", `public, max-age=${isNotFound ? notFoundTtlSeconds : ttlSeconds}`);
+  const stored = new Response(resp.body, { status: resp.status, headers });
   ctx.waitUntil(cache.put(key, stored.clone()));
 
   const outHeaders = new Headers(stored.headers);
   outHeaders.set("X-Edge-Cache", "MISS");
-  return new Response(stored.body, { status: 200, headers: outHeaders });
+  return new Response(stored.body, { status: resp.status, headers: outHeaders });
 }

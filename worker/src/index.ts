@@ -4,17 +4,18 @@ import {getCategories} from './api/categories'
 import {isRefererAllowed} from './api/referer'
 import type { WaitUntilCtx } from './api/cache'
 
-const CORS_HEADERS = {
+const COMMON_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, Referer',
   'Access-Control-Max-Age': '86400',
+  'X-Content-Type-Options': 'nosniff',
 }
 
-/** 给任意响应补上 CORS 头（预检和真实请求都需要，否则跨域读不到响应体）。 */
+/** 给任意响应补上 CORS / 安全头（预检和真实请求都需要，否则跨域读不到响应体）。 */
 function withCors(response: Response): Response {
   const headers = new Headers(response.headers)
-  for (const [name, value] of Object.entries(CORS_HEADERS)) {
+  for (const [name, value] of Object.entries(COMMON_HEADERS)) {
     headers.set(name, value)
   }
   return new Response(response.body, {
@@ -25,7 +26,7 @@ function withCors(response: Response): Response {
 }
 
 /** 精确匹配路由，避免 /api/randomxyz 被当成 /api/random。 */
-function isRoute(path: string, prefix: string): boolean {
+export function isRoute(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`)
 }
 
@@ -36,7 +37,7 @@ export default {
 
     // CORS preflight
     if (request.method === 'OPTIONS') {
-      return new Response(null, {status: 204, headers: CORS_HEADERS})
+      return new Response(null, {status: 204, headers: COMMON_HEADERS})
     }
 
     try {

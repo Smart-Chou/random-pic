@@ -20,6 +20,7 @@ scripts/                     image upload + index generation
 pnpm install
 pnpm dev:worker      # http://127.0.0.1:8787
 pnpm typecheck
+pnpm test
 pnpm build:worker    # wrangler deploy --dry-run
 pnpm deploy:worker
 ```
@@ -118,7 +119,8 @@ curl "https://your-domain.com/api/random?format=json"
 - `/api/pic/*` — cached at the edge for 30 days. The cache key includes the
   negotiated format (`avif` / `webp` / `jpeg`) so different `Accept` headers
   cannot poison each other. Image filenames contain a content hash, so paths
-  are immutable.
+  are immutable. Missing images are negatively cached for 60 seconds to keep
+  broken links from hitting R2 repeatedly.
 - `/api/random` — `Cache-Control: no-store`; every request returns a new image.
 - `/api/health` — `no-store`.
 

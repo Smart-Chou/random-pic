@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # ============================================================
-# 极致省钱版 - 图片压缩上传脚本
-# 只生成 AVIF + WebP（可选），不上传 JPG
-# 使用 S3 兼容 API + 并发 + Hash 去重
+# 图片压缩上传脚本
+# 按 FORMAT 生成并上传 jpg / avif / webp（可任意组合）
+# 使用 S3 兼容 API + Hash 去重
 # ============================================================
 set -euo pipefail
 
 # ---- Config ----
-[[ -f .env ]] && { set -a; source .env; set +a; }
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+[[ -f "$ROOT_DIR/.env" ]] && { set -a; source "$ROOT_DIR/.env"; set +a; }
 
 R2_ACCOUNT_ID="${R2_ACCOUNT_ID:-}"
 R2_BUCKET="${R2_BUCKET:-pic}"
@@ -29,7 +31,6 @@ WEBP_QUALITY=65      # WebP 压缩率
 AVIF_QUALITY=40      # AVIF 极致压缩
 MAX_WIDTH=1920
 MIN_SIZE_KB=30
-THREADS=4
 TMP_DIR="/tmp/img_pipeline_$$"
 mkdir -p "$TMP_DIR"
 
@@ -108,7 +109,7 @@ upload_s3() {
 process_image() {
   local file="$1"
   local rel_path="$2"
-  local base ext name jpg_file
+  local base ext name jpg_file r2_path
   base=$(basename "$file")
   ext="${file##*.}"
   name="${base%.*}"
@@ -120,8 +121,9 @@ process_image() {
   local hash
   hash=$(hash_file "$file")
   local safe_name="${name}-${hash}"
-  # 保持子文件夹结构：ROOT_FOLDER/子文件夹/
-  local r2_path="${ROOT_FOLDER}/${rel_path}"
+  # 保持子文件夹结构：ROOT_FOLDER/子文件夹/（根目录文件直接放在 ROOT_FOLDER 下）
+  r2_path="$ROOT_FOLDER"
+  [[ -n "$rel_path" ]] && r2_path="${r2_path}/${rel_path}"
 
   echo "🔄 $base (${size_kb}KB, hash=${hash})"
 
@@ -133,7 +135,7 @@ process_image() {
   fi
 
   # Step 2: 统一转 JPG（中间格式，用于压缩）
-  jpg_file="$TMP_DIR/${safe_name}_ intermediate.jpg"
+  jpg_file="$TMP_DIR/${safe_name}_intermediate.jpg"
   magick "$file" -auto-orient -strip -resize "${MAX_WIDTH}x>" -quality "$JPG_QUALITY" "$jpg_file" 2>/dev/null
 
   # Step 3: WebP
@@ -162,7 +164,7 @@ process_image() {
 
 # ---- Main ----
 echo "🚀 Start: $SOURCE_DIR → R2 /${ROOT_FOLDER}/${CATEGORY}"
-echo "Format: $FORMAT | Threads: $THREADS | Max: ${MAX_WIDTH}px"
+echo "Format: $FORMAT | Max: ${MAX_WIDTH}px"
 echo ""
 
 [[ -z "$R2_ACCOUNT_ID" ]] && { echo "❌ R2_ACCOUNT_ID required"; exit 1; }
@@ -177,11 +179,10 @@ done
 
 COUNT=0
 while IFS= read -r file; do
-  # 计算相对于 SOURCE_DIR 的子文件夹路径
-  rel_path="${file#$SOURCE_DIR/}"
-  rel_path="${rel_path%/*}"
-  [[ "$rel_path" == "$file" ]] && rel_path=""
-  process_image "$file" "$rel_path"
+  # 计算相对于 SOURCE_DIR 的子文件夹路径（根目录文件为 ""）
+  rel_dir="$(dirname "${file#"$SOURCE_DIR"/}")"
+  [[ "$rel_dir" == "." ]] && rel_dir=""
+  process_image "$file" "$rel_dir"
   COUNT=$((COUNT + 1))
 done < <(find "$SOURCE_DIR" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" \))
 

@@ -1,5 +1,6 @@
 import type { Env } from '../index'
 import { withEdgeCache, type WaitUntilCtx } from './cache'
+import { formatCandidates, negotiateFormat, type NegotiatedFormat } from './format'
 
 /**
  * /api/pic 只能代理图片目录下的对象。
@@ -7,10 +8,12 @@ import { withEdgeCache, type WaitUntilCtx } from './cache'
  */
 const ALLOWED_KEY_PREFIXES = ['meitu/', 'travel/']
 
+/** 缺失图片的负缓存时间，避免坏链/探测持续打 R2。 */
+const NOT_FOUND_TTL_SECONDS = 60
+
 /**
  * /api/pic/<path>：同一路径 + 同一协商格式 → 内容恒定，走边缘缓存（30d）。
  * 缓存 key 纳入协商格式（avif/webp/jpeg），避免不同 Accept 互相污染。
- * 2026-10-03：此前 Worker 响应无边缘缓存，每次请求都回源 R2。
  */
 export async function getImageByPath(
   request: Request,
@@ -18,21 +21,21 @@ export async function getImageByPath(
   ctx: WaitUntilCtx
 ): Promise<Response> {
   const url = new URL(request.url)
-  const accept = request.headers.get('Accept') || ''
-  const fmtKey = accept.includes('image/avif')
-    ? 'avif'
-    : accept.includes('image/webp')
-    ? 'webp'
-    : 'jpeg'
+  const format = negotiateFormat(request.headers.get('Accept'))
   return withEdgeCache(
     ctx,
-    `${url.origin}${url.pathname}?fmt=${fmtKey}`,
+    `${url.origin}${url.pathname}?fmt=${format}`,
     2592000,
-    () => produceImage(request, env)
+    () => produceImage(request, env, format),
+    NOT_FOUND_TTL_SECONDS
   )
 }
 
-async function produceImage(request: Request, env: Env): Promise<Response> {
+async function produceImage(
+  request: Request,
+  env: Env,
+  format: NegotiatedFormat
+): Promise<Response> {
   const url = new URL(request.url)
   const pathname = url.pathname
 
@@ -50,16 +53,8 @@ async function produceImage(request: Request, env: Env): Promise<Response> {
     return new Response('Not found', { status: 404 })
   }
 
-  // Format negotiation: AVIF → WebP → JPG
-  const accept = request.headers.get('Accept') || ''
-  const formats = accept.includes('image/avif')
-    ? ['avif', 'webp', 'jpg', 'png', 'jpeg']
-    : accept.includes('image/webp')
-    ? ['webp', 'jpg', 'png', 'jpeg']
-    : ['jpg', 'png', 'jpeg', 'webp']
-
   let r2Object = null
-  for (const ext of formats) {
+  for (const ext of formatCandidates(format)) {
     r2Object = await env.R2.get(`${basePath}.${ext}`)
     if (r2Object) break
   }

@@ -1,7 +1,8 @@
 import type { Env } from '../index'
 import { images, type Image } from '../data'
+import { formatCandidates, negotiateFormat } from './format'
 
-function selectWeighted(items: Image[]): Image | undefined {
+export function selectWeighted(items: Image[]): Image | undefined {
   if (items.length === 0) return undefined
   const totalWeight = items.reduce((sum, item) => sum + item.weight, 0)
   let random = Math.random() * totalWeight
@@ -12,10 +13,10 @@ function selectWeighted(items: Image[]): Image | undefined {
   return items[items.length - 1]
 }
 
-function errorResponse(code: string, message: string): Response {
+function errorResponse(code: string, message: string, status = 404): Response {
   return new Response(
     JSON.stringify({ success: false, error: { code, message } }),
-    { status: 400, headers: { 'Content-Type': 'application/json' } }
+    { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
   )
 }
 
@@ -45,7 +46,7 @@ export async function getRandomImage(request: Request, env: Env): Promise<Respon
 
   const image = selectWeighted(filtered)
   if (!image) {
-    return errorResponse('NO_IMAGE', 'Failed to select image')
+    return errorResponse('NO_IMAGE', 'Failed to select image', 500)
   }
 
   if (format === 'json') {
@@ -64,23 +65,22 @@ export async function getRandomImage(request: Request, env: Env): Promise<Respon
     imageUrl = baseUrl ? `${baseUrl}${imageUrl}` : imageUrl
   }
 
-  let r2Object = null
-  const accept = request.headers.get('Accept') || ''
-  const formats = accept.includes('image/avif')
-    ? ['avif', 'webp', 'jpg']
-    : accept.includes('image/webp')
-    ? ['webp', 'jpg']
-    : ['jpg', 'webp']
+  const formats = formatCandidates(negotiateFormat(request.headers.get('Accept')))
 
+  let r2Object = null
   for (const ext of formats) {
-    const objectKey = image.url.slice(1) + '.' + ext
-    r2Object = await env.R2.get(objectKey)
+    r2Object = await env.R2.get(`${image.url.slice(1)}.${ext}`)
     if (r2Object) break
   }
 
   if (!r2Object) {
+    // IMAGE_BASE_URL 若指向 Worker 自己，回源会绕回本服务形成 404 循环
+    if (new URL(imageUrl, request.url).origin === url.origin) {
+      return new Response('Image not found', { status: 404 })
+    }
+
     try {
-      const response = await fetch(imageUrl)
+      const response = await fetch(imageUrl, {signal: AbortSignal.timeout(5000)})
       if (!response.ok) {
         return new Response('Image not found', { status: 404 })
       }
